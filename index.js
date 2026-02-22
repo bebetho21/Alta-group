@@ -1,246 +1,317 @@
-require("dotenv").config()
-const fs = require("fs")
-
+require("dotenv").config();
+const fs = require("fs");
 const {
-Client,
-GatewayIntentBits,
-EmbedBuilder,
-ActionRowBuilder,
-ButtonBuilder,
-ButtonStyle,
-StringSelectMenuBuilder,
-ChannelType,
-PermissionsBitField,
-ModalBuilder,
-TextInputBuilder,
-TextInputStyle
-} = require("discord.js")
+  Client,
+  GatewayIntentBits,
+  Partials,
+  EmbedBuilder,
+  ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
+  StringSelectMenuBuilder,
+  ModalBuilder,
+  TextInputBuilder,
+  TextInputStyle,
+  ChannelType,
+  PermissionsBitField
+} = require("discord.js");
 
 const client = new Client({
-intents: [
-GatewayIntentBits.Guilds,
-GatewayIntentBits.GuildMessages,
-GatewayIntentBits.MessageContent
-]
-})
+  intents: [
+    GatewayIntentBits.Guilds,
+    GatewayIntentBits.GuildMessages,
+    GatewayIntentBits.MessageContent,
+    GatewayIntentBits.GuildMembers
+  ],
+  partials: [Partials.Channel]
+});
 
-let config = JSON.parse(fs.readFileSync("./ticketConfig.json"))
-let tickets = JSON.parse(fs.readFileSync("./tickets.json"))
+const PREFIX = "!";
+const STAFF_ROLE_ID = "1473874493712892046";
+const LOG_CHANNEL_ID = "1475202362338709727";
 
-client.on("ready", () => {
-console.log("Alta Group Ticket Online!")
-})
+const configPath = "./config.json";
+let config = {
+  titulo: "Atendimento Alta Group - PS5",
+  descricao: "Selecione a categoria para abrir um ticket.",
+  imagem: "",
+  categorias: [
+    { nome: "Suporte", descricao: "Dúvidas e problemas." },
+    { nome: "Doações", descricao: "Informações sobre doações." },
+    { nome: "Denúncias", descricao: "Denuncie irregularidades." },
+    { nome: "Denúncias Staff", descricao: "Denuncie membros da staff." },
+    { nome: "Revisão de Banimento", descricao: "Solicite revisão." }
+  ],
+  ticketCount: 0
+};
 
-
-// CRIAR CONFIG DO PAINEL
-client.on("messageCreate", async (msg) => {
-
-if(msg.content === "!criarticket"){
-
-const modal = new ModalBuilder()
-.setCustomId("configTicket")
-.setTitle("Configurar Painel")
-
-const titulo = new TextInputBuilder()
-.setCustomId("titulo")
-.setLabel("Titulo")
-.setStyle(TextInputStyle.Short)
-
-const desc = new TextInputBuilder()
-.setCustomId("desc")
-.setLabel("Descrição")
-.setStyle(TextInputStyle.Paragraph)
-
-const foto = new TextInputBuilder()
-.setCustomId("foto")
-.setLabel("URL da Imagem")
-.setStyle(TextInputStyle.Short)
-
-const botao = new TextInputBuilder()
-.setCustomId("botao")
-.setLabel("Nome do Botão")
-.setStyle(TextInputStyle.Short)
-
-modal.addComponents(
-new ActionRowBuilder().addComponents(titulo),
-new ActionRowBuilder().addComponents(desc),
-new ActionRowBuilder().addComponents(foto),
-new ActionRowBuilder().addComponents(botao)
-)
-
-return msg.author.send({content:"Configure seu painel", components:[]})
-.then(()=>msg.author.send({embeds:[],components:[],files:[]}).then(async()=>{
-await msg.author.send({modals:[modal]})
-}))
-
+if (fs.existsSync(configPath)) {
+  config = JSON.parse(fs.readFileSync(configPath));
 }
 
-if(msg.content === "!suporte"){
-
-if(!config.titulo) return msg.reply("Use !criarticket primeiro!")
-
-const embed = new EmbedBuilder()
-.setTitle(config.titulo)
-.setDescription(config.desc)
-.setThumbnail(config.foto)
-.setColor("Yellow")
-
-const btn = new ActionRowBuilder().addComponents(
-new ButtonBuilder()
-.setCustomId("abrirTicket")
-.setLabel(config.botao)
-.setStyle(ButtonStyle.Primary)
-)
-
-msg.channel.send({embeds:[embed],components:[btn]})
-
+function saveConfig() {
+  fs.writeFileSync(configPath, JSON.stringify(config, null, 2));
 }
 
-})
+const openTickets = new Map();
 
+client.once("ready", () => {
+  console.log(`Bot online como ${client.user.tag}`);
+});
 
-// INTERAÇÕES
-client.on("interactionCreate", async (i)=>{
+client.on("messageCreate", async (message) => {
+  if (!message.guild || message.author.bot) return;
+  if (!message.content.startsWith(PREFIX)) return;
 
+  const args = message.content.slice(PREFIX.length).trim().split(/ +/);
+  const cmd = args.shift().toLowerCase();
 
-// SALVAR CONFIG
-if(i.isModalSubmit() && i.customId === "configTicket"){
+  // =============================
+  // PAINEL
+  // =============================
+  if (cmd === "painel") {
+    const embed = new EmbedBuilder()
+      .setTitle(config.titulo)
+      .setDescription(config.descricao)
+      .setColor("Gold");
 
-config = {
-titulo: i.fields.getTextInputValue("titulo"),
-desc: i.fields.getTextInputValue("desc"),
-foto: i.fields.getTextInputValue("foto"),
-botao: i.fields.getTextInputValue("botao")
-}
+    if (config.imagem) embed.setImage(config.imagem);
 
-fs.writeFileSync("./ticketConfig.json",JSON.stringify(config,null,2))
+    const menu = new StringSelectMenuBuilder()
+      .setCustomId("select_categoria")
+      .setPlaceholder("Selecione a categoria")
+      .addOptions(
+        config.categorias.map(cat => ({
+          label: cat.nome,
+          description: cat.descricao,
+          value: cat.nome
+        }))
+      );
 
-return i.reply({content:"Painel salvo! Use !suporte",ephemeral:true})
-}
+    const row = new ActionRowBuilder().addComponents(menu);
 
+    message.channel.send({ embeds: [embed], components: [row] });
+  }
 
-// BOTAO ABRIR
-if(i.customId === "abrirTicket"){
+  // =============================
+  // HELPALTA
+  // =============================
+  if (cmd === "helpalta") {
+    const helpEmbed = new EmbedBuilder()
+      .setTitle("Comandos - Alta Group")
+      .setColor("Blue")
+      .setDescription(`
+!painel - Enviar painel de atendimento
+!editarpainel titulo <texto>
+!editarpainel descricao <texto>
+!editarpainel imagem <url>
+!adicionarcategoria <nome> <descrição>
+!removercategoria <nome>
+!editarcategoria <nome> <nova descrição>
+!helpalta - Ver todos comandos
+      `);
 
-const menu = new ActionRowBuilder().addComponents(
-new StringSelectMenuBuilder()
-.setCustomId("categoria")
-.setPlaceholder("Selecione a categoria")
-.addOptions([
-{label:"Suporte",value:"suporte"},
-{label:"Doações",value:"doacao"},
-{label:"Denúncias",value:"denuncia"},
-{label:"Banimento",value:"ban"}
-])
-)
+    message.channel.send({ embeds: [helpEmbed] });
+  }
+});
 
-return i.reply({content:"Selecione:",components:[menu],ephemeral:true})
-}
+client.on("interactionCreate", async (interaction) => {
+  // =============================
+  // SELECT CATEGORIA
+  // =============================
+  if (interaction.isStringSelectMenu() && interaction.customId === "select_categoria") {
+    const categoria = interaction.values[0];
 
+    if (openTickets.has(interaction.user.id)) {
+      return interaction.reply({ content: "Você já possui um ticket aberto.", ephemeral: true });
+    }
 
-// ESCOLHER CATEGORIA
-if(i.isStringSelectMenu() && i.customId === "categoria"){
+    const modal = new ModalBuilder()
+      .setCustomId(`modal_${categoria}`)
+      .setTitle("Abrir Ticket - Alta Group");
 
-const modal = new ModalBuilder()
-.setCustomId("assunto_"+i.values[0])
-.setTitle("Assunto do Ticket")
+    const assuntoInput = new TextInputBuilder()
+      .setCustomId("assunto")
+      .setLabel("Assunto do Ticket")
+      .setStyle(TextInputStyle.Short)
+      .setRequired(true);
 
-const assunto = new TextInputBuilder()
-.setCustomId("assunto")
-.setLabel("Descreva o motivo")
-.setStyle(TextInputStyle.Paragraph)
+    const row = new ActionRowBuilder().addComponents(assuntoInput);
+    modal.addComponents(row);
 
-modal.addComponents(new ActionRowBuilder().addComponents(assunto))
+    await interaction.showModal(modal);
+  }
 
-return i.showModal(modal)
-}
+  // =============================
+  // MODAL ENVIADO
+  // =============================
+  if (interaction.isModalSubmit() && interaction.customId.startsWith("modal_")) {
+    const categoria = interaction.customId.replace("modal_", "");
+    const assunto = interaction.fields.getTextInputValue("assunto");
 
+    config.ticketCount++;
+    saveConfig();
 
-// CRIAR TICKET
-if(i.isModalSubmit() && i.customId.startsWith("assunto_")){
+    const ticketId = config.ticketCount;
+    openTickets.set(interaction.user.id, ticketId);
 
-if(tickets[i.user.id])
-return i.reply({content:"Você já tem ticket!",ephemeral:true})
+    const channel = await interaction.guild.channels.create({
+      name: `ticket-${ticketId}`,
+      type: ChannelType.GuildText,
+      permissionOverwrites: [
+        {
+          id: interaction.guild.roles.everyone,
+          deny: [PermissionsBitField.Flags.ViewChannel]
+        },
+        {
+          id: interaction.user.id,
+          allow: [PermissionsBitField.Flags.ViewChannel, PermissionsBitField.Flags.SendMessages]
+        },
+        {
+          id: STAFF_ROLE_ID,
+          allow: [PermissionsBitField.Flags.ViewChannel, PermissionsBitField.Flags.SendMessages]
+        }
+      ]
+    });
 
-const assunto = i.fields.getTextInputValue("assunto")
-const id = Math.floor(Math.random()*9999)
+    const embed = new EmbedBuilder()
+      .setTitle("Ticket - Alta Group")
+      .setColor("Gold")
+      .setDescription(`
+Categoria: ${categoria}
+ID: ${ticketId}
+Assunto: ${assunto}
 
-const canal = await i.guild.channels.create({
-name:`ticket-${id}`,
-type:ChannelType.GuildText,
-permissionOverwrites:[
-{
-id:i.guild.id,
-deny:[PermissionsBitField.Flags.ViewChannel]
-},
-{
-id:i.user.id,
-allow:[
-PermissionsBitField.Flags.ViewChannel,
-PermissionsBitField.Flags.SendMessages,
-PermissionsBitField.Flags.AttachFiles,
-PermissionsBitField.Flags.EmbedLinks
-]
-}
-]
-})
+Aguarde um membro da equipe responder.
+      `);
 
-tickets[i.user.id]=canal.id
-fs.writeFileSync("./tickets.json",JSON.stringify(tickets,null,2))
+    const row = new ActionRowBuilder().addComponents(
+      new ButtonBuilder()
+        .setCustomId("assumir_ticket")
+        .setLabel("Assumir Ticket")
+        .setStyle(ButtonStyle.Primary),
+      new ButtonBuilder()
+        .setCustomId("fechar_ticket")
+        .setLabel("Fechar Ticket")
+        .setStyle(ButtonStyle.Danger)
+    );
 
-const embed = new EmbedBuilder()
-.setTitle("Atendimento Alta Group")
-.setDescription(`
-Olá ${i.user}
+    await channel.send({ embeds: [embed], components: [row] });
 
-Categoria: ${i.customId.split("_")[1]}
+    const logChannel = interaction.guild.channels.cache.get(LOG_CHANNEL_ID);
+    if (logChannel) {
+      logChannel.send(`Ticket ${ticketId} criado por ${interaction.user.tag}`);
+    }
 
-ID: ${id}
+    await interaction.reply({
+      content: `Ticket criado com sucesso: ${channel}`,
+      ephemeral: true
+    });
+  }
+});
 
-Assunto:
-${assunto}
-`)
-.setColor("Yellow")
+client.on("interactionCreate", async (interaction) => {
+  if (!interaction.isButton()) return;
 
-const btn = new ActionRowBuilder().addComponents(
-new ButtonBuilder()
-.setCustomId("fechar")
-.setLabel("Fechar Ticket")
-.setStyle(ButtonStyle.Danger)
-)
+  const member = await interaction.guild.members.fetch(interaction.user.id);
+  const isStaff = member.roles.cache.has(STAFF_ROLE_ID);
 
-canal.send({embeds:[embed],components:[btn]})
+  // =============================
+  // ASSUMIR TICKET
+  // =============================
+  if (interaction.customId === "assumir_ticket") {
+    if (!isStaff) {
+      return interaction.reply({ content: "Apenas a staff pode assumir tickets.", ephemeral: true });
+    }
 
-i.reply({
-content:`Ticket criado!`,
-ephemeral:true,
-components:[
-new ActionRowBuilder().addComponents(
-new ButtonBuilder()
-.setLabel("Ir para o Ticket")
-.setURL(`https://discord.com/channels/${i.guild.id}/${canal.id}`)
-.setStyle(ButtonStyle.Link)
-)
-]
-})
+    await interaction.reply({
+      content: `Ticket assumido por ${interaction.user}`,
+      ephemeral: false
+    });
 
-}
+    const logChannel = interaction.guild.channels.cache.get(LOG_CHANNEL_ID);
+    if (logChannel) {
+      logChannel.send(`Ticket ${interaction.channel.name} assumido por ${interaction.user.tag}`);
+    }
+  }
 
-})
+  // =============================
+  // FECHAR TICKET
+  // =============================
+  if (interaction.customId === "fechar_ticket") {
+    if (!isStaff) {
+      return interaction.reply({ content: "Apenas a staff pode fechar tickets.", ephemeral: true });
+    }
 
+    await interaction.reply("Ticket será fechado em 5 segundos...");
 
-// FECHAR
-client.on("interactionCreate", async(i)=>{
+    const logChannel = interaction.guild.channels.cache.get(LOG_CHANNEL_ID);
+    if (logChannel) {
+      logChannel.send(`Ticket ${interaction.channel.name} fechado por ${interaction.user.tag}`);
+    }
 
-if(i.customId === "fechar"){
+    setTimeout(() => {
+      interaction.channel.delete().catch(() => {});
+    }, 5000);
+  }
+});
 
-delete tickets[i.user.id]
-fs.writeFileSync("./tickets.json",JSON.stringify(tickets,null,2))
+// =============================
+// EDIÇÃO DO PAINEL
+// =============================
+client.on("messageCreate", async (message) => {
+  if (!message.guild || message.author.bot) return;
+  if (!message.content.startsWith(PREFIX)) return;
 
-i.channel.delete()
+  const args = message.content.slice(PREFIX.length).trim().split(/ +/);
+  const cmd = args.shift().toLowerCase();
 
-}
+  if (cmd === "editarpainel") {
+    if (!message.member.roles.cache.has(STAFF_ROLE_ID)) return;
 
-})
+    const tipo = args.shift();
+    const texto = args.join(" ");
 
-client.login(process.env.TOKEN)
+    if (tipo === "titulo") config.titulo = texto;
+    if (tipo === "descricao") config.descricao = texto;
+    if (tipo === "imagem") config.imagem = texto;
+
+    saveConfig();
+    message.reply("Painel atualizado com sucesso.");
+  }
+
+  if (cmd === "adicionarcategoria") {
+    if (!message.member.roles.cache.has(STAFF_ROLE_ID)) return;
+
+    const nome = args.shift();
+    const descricao = args.join(" ");
+    config.categorias.push({ nome, descricao });
+    saveConfig();
+    message.reply("Categoria adicionada.");
+  }
+
+  if (cmd === "removercategoria") {
+    if (!message.member.roles.cache.has(STAFF_ROLE_ID)) return;
+
+    const nome = args.join(" ");
+    config.categorias = config.categorias.filter(c => c.nome !== nome);
+    saveConfig();
+    message.reply("Categoria removida.");
+  }
+
+  if (cmd === "editarcategoria") {
+    if (!message.member.roles.cache.has(STAFF_ROLE_ID)) return;
+
+    const nome = args.shift();
+    const novaDesc = args.join(" ");
+
+    const cat = config.categorias.find(c => c.nome === nome);
+    if (!cat) return message.reply("Categoria não encontrada.");
+
+    cat.descricao = novaDesc;
+    saveConfig();
+    message.reply("Categoria atualizada.");
+  }
+});
+
+client.login(process.env.TOKEN);
